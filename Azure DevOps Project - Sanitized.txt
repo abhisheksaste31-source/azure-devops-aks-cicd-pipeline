@@ -1,0 +1,277 @@
+Azure DevOps is a Microsoft platform for planning, building, testing, and deploying software. It supports the complete DevOps lifecycle and works with almost any language, platform, or cloud.
+
+
+Signup to Azure DevOps  [https://dev.azure.com/]
+
+First create Organization 
+
+Organizations is like to manage projects, pipeline etc, like a workspace for projects
+
+
+
+
+Azure DevOps Organization
+│
+├── Project A (Web App)
+│   ├── Repo
+│   ├── Pipelines
+│   └── Boards
+│
+├── Project B (Mobile App)
+│   ├── Repo
+│   └── Pipelines
+│
+└── Project C (Infra)
+    ├── Repo
+    └── Pipelines
+
+
+
+Create a Project
+-----------------
+
+GitHub Repo
+   ↓
+Azure DevOps Pipeline
+   ↓
+Build Docker Image
+   ↓
+Push to ACR
+   ↓
+Deploy to AKS
+
+
+https://dev.azure.com/reyazazure3
+
+
+Create project --> reyadevops
+Visibility: Private
+
+Create Resource Group, ACR, AKS
+===============================
+
+Instead from Portal creating all these resources, let do through CLI using Cloud shell
+------------------------------------------------------------------------
+
+Go to azure portal --> cloudshell 
+
+az group create -l centralindia -n reya-devops-rg     [-n resource group]
+
+az acr create -g reya-devops-rg -n reyadevopsacr1 --sku Basic     [sku is pricing related , good while learning]
+
+az aks create -g reya-devops-rg -n reyaaks -c 2 --attach-acr reyadevopsacr1 --generate-ssh-keys  
+
+[as from we are creating from cloudshell we need to generate ssh keys]
+This will take time
+
+az aks get-credentials -g reya-devops-rg -n reyaaks --overwrite-existing
+
+kubectl get nodes
+
+
+Now, Create a Connection from Azure DevOps to Azure Portal Subscription
+===========================================================
+
+left side panel --> project settings --> service connections --> create your first service connection
+
+This connection will establish the connection from azure devops to Azure portal to access resources
+
+select Azure resource manager 
+
+Identity type --> App registration
+Credentials --> Workload identity federation
+scope level: Subscription
+Subscription: select our subscription
+Resource Group: All resource Group
+Service Connection Name: reyaz-azuredevops-connection
+Security: Grant access permission to all pipelines : select
+
+A browser will open for authentication, authenticate securely using your Azure account (do not record credentials)
+
+Now go to Azure portal --> subscriptions --> Access Control (IAM)--> Role assignment -> check azure devops access
+
+
+Now, Create another Service Connection to Azure AKS
+==================================================
+left side panel --> project settings --> service connections --> New service connection
+
+Connection type: Kubernetes
+Authentication method: Azure subscription
+Subscription: Select
+Cluster: select AKS cluster reyaaks
+NameSpace: default
+use cluster admin details: check
+Service Connection name: reyaaks-default
+Grant access permission to all pipelines: check
+
+
+Now, Create another Service Connection to Azure ACR
+==================================================
+left side panel --> project settings --> service connections --> New service connection
+
+Connection type: Docker Registry
+Registration type: Azure Container Registry
+Authentication Type: Workload identity Federation
+Subscription: Select
+Azure Container Registry: select reyadevopsacr
+Service Connection name: reyadevopsacr
+Grant access permission to all pipelines: check
+
+
+Create a Pipeline
+--------------------
+Go to project --> Pipeline --> Create Pipeline --> Setup Github connection
+
+https://github.com/ReyazShaik/azure-devops-project
+
+It will auto populate the pipeline code
+
+
+Now run the Pipeline
+
+Click on buildpush --> it will ask for permissions --> just permit it
+   
+
+AS organization is created with Microsoft Entra ID (Azure AD), Public projects are NOT allowed
+Since you cannot create public projects, you will always hit this error:
+
+
+##[error]No hosted parallelism has been purchased or granted. To request a free parallelism grant, please fill out the following form https://aka.ms/azpipelines-parallelism-request
+
+
+TO resolve this, we need to raise a ticket with Azure. Otherwise use self hosted runner
+
+
+https://github.com/abhisheksaste31-source/azure-devops-aks-cicd-pipeline.git
+
+
+Create a VM as self host runner
+-------------------------------
+
+Select ubuntu AMI, select existing VNET, and select existing NSG
+Go to NSG, and allow SSH protocol - (agentpool NSG)
+
+Login to the VM
+
+Be in azureuser only, dont do sudo -s
+
+mkdir azagent && cd azagent
+
+curl -O https://download.agent.dev.azure.com/agent/4.266.2/vsts-agent-linux-x64-4.266.2.tar.gz
+
+tar -xzf vsts-agent-linux-x64-4.266.2.tar.gz
+
+exit  [exit from sudo]
+
+cd azagent
+
+./config.sh
+
+
+https://github.com/abhisheksaste31-source/azure-devops-aks-cicd-pipeline.git
+
+Create Personal Access Token in devops portal
+-------------------------------------------
+Open User Settings in azure devops portal
+-----------------------------------------
+Look at the top-right corner
+Click your profile picture
+click on ...
+user settings
+Click Personal access tokens
+
+Name: reyaPAT
+Scope: Agent Pools (Read & manage), or minimum required permissions
+
+<YOUR_AZURE_DEVOPS_PAT>
+
+Server URL: https://dev.azure.com/reyazazure3/
+Enter authentication type (press enter for PAT) > Enter
+Auth: <YOUR_AZURE_DEVOPS_PAT>
+Pool: self-hosted-linux
+Agent name: agent-01
+
+sudo ./svc.sh install
+sudo ./svc.sh start
+
+
+AS we are using self-hosted runner VM, it is required to install docker to run the docker commands in pipeline
+
+Install docker
+--------------
+sudo apt update -y
+sudo apt install -y docker.io
+docker --version
+sudo usermod -aG docker azureuser
+
+newgrp docker
+
+sudo systemctl enable docker
+sudo systemctl start docker
+
+sudo systemctl status docker
+
+ # Do not make the Docker socket world-writable. Re-login after adding azureuser to the docker group.
+
+sudo systemctl restart docker
+
+
+
+
+Edit the pipeline and replace the below code, replace containerregistry and kubernetesServiceConnection names
+
+Project Settings ---> service connections 
+
+
+Note: Make sure, Repository ACR name, Connection Names are correct
+----------------------------------------------------------------
+
+
+trigger:
+- main
+
+variables:
+  imageName: demo-app
+
+stages:
+- stage: Build
+  jobs:
+  - job: BuildPush
+    pool:
+      name: self-hosted-linux
+    steps:
+    - task: Docker@2
+      inputs:
+        containerRegistry: 'reyadevopsacr1'
+        repository: $(imageName)
+        command: buildAndPush
+        Dockerfile: Dockerfile
+        tags: latest
+
+- stage: Deploy
+  dependsOn: Build
+  jobs:
+  - job: Deploy
+    pool:
+      name: self-hosted-linux
+    steps:
+    - task: KubernetesManifest@1
+      inputs:
+        action: deploy
+        kubernetesServiceConnection: 'reyaaks-default'
+        manifests: k8s-deployment.yaml
+
+
+
+This pipeline needs permission to access a resource before this run can continue to Build
+
+click on view
+
+
+Run the below command in cloudshell
+-----------------------------------
+
+kubectl get svc demo-service
+
+
+az group delete -n reya-devops-rg --yes --no-wait
